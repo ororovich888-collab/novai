@@ -4,6 +4,7 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const { Readable } = require("stream");
+const crypto = require("crypto");
 
 // Простая загрузка .env
 try {
@@ -21,9 +22,32 @@ const {
   ACCESS_TOKEN = "",          // если задан — клиент обязан передать его как Bearer
   ALLOWED_ORIGIN = "*",       // для публичного размещения укажите свой домен
   RATE_LIMIT = 30,            // запросов в минуту с одного IP
+  // --- GigaChat (Сбер). Включается, если задан GIGACHAT_AUTH_KEY ---
+  GIGACHAT_AUTH_KEY = "",     // «Ключ авторизации» из личного кабинета Studio
+  GIGACHAT_SCOPE = "GIGACHAT_API_PERS",
+  GIGACHAT_URL = "https://api.giga.chat/v1/chat/completions",
+  GIGACHAT_OAUTH = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth",
+  GIGACHAT_INSECURE_TLS = "", // "1" — не проверять сертификат Сбера (у Node нет российского корневого сертификата)
 } = process.env;
 
-if (!API_KEY) console.warn("⚠ API_KEY не задан — запросы к ИИ будут отклонены.");
+if (GIGACHAT_INSECURE_TLS === "1") process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+const GIGA = !!GIGACHAT_AUTH_KEY;
+let tok = { v: "", exp: 0 };
+async function gigaToken() {
+  if (tok.v && Date.now() < tok.exp - 60000) return tok.v;
+  const r = await fetch(GIGACHAT_OAUTH, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json",
+      RqUID: crypto.randomUUID(), Authorization: `Basic ${GIGACHAT_AUTH_KEY}` },
+    body: `scope=${GIGACHAT_SCOPE}`,
+  });
+  if (!r.ok) throw new Error(`GigaChat OAuth ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  const j = await r.json();
+  tok = { v: j.access_token, exp: j.expires_at < 1e12 ? j.expires_at * 1000 : j.expires_at };
+  return tok.v;
+}
+
+if (!API_KEY && !GIGA) console.warn("⚠ API_KEY не задан — запросы к ИИ будут отклонены.");
 
 const hits = new Map();
 const limited = (ip) => {
@@ -51,7 +75,7 @@ http.createServer(async (req, res) => {
 
   if (ACCESS_TOKEN && req.headers.authorization !== `Bearer ${ACCESS_TOKEN}`)
     return send(res, 401, "Неверный токен доступа. Укажите его в настройках чата.");
-  if (!API_KEY) return send(res, 500, "На сервере не задан API_KEY.");
+  if (!API_KEY && !GIGA) return send(res, 500, "На сервере не задан API_KEY.");
   if (limited(req.socket.remoteAddress)) return send(res, 429, "Слишком много запросов, подождите минуту.");
 
   let raw = "";
@@ -61,7 +85,7 @@ http.createServer(async (req, res) => {
   if (!Array.isArray(b.messages) || !b.messages.length) return send(res, 400, "Нужен массив messages.");
 
   const payload = {
-    model: b.model || DEFAULT_MODEL,
+    model: GIGA ? (process.env.DEFAULT_MODEL || "GigaChat") : (b.model || DEFAULT_MODEL),
     messages: b.messages.map((m) => ({ role: String(m.role), content: String(m.content) })),
     temperature: Number.isFinite(b.temperature) ? b.temperature : 0.7,
     stream: true,
@@ -70,9 +94,10 @@ http.createServer(async (req, res) => {
   const ac = new AbortController();
   res.on("close", () => ac.abort()); // кнопка «стоп» в браузере останавливает и запрос к провайдеру
   try {
-    const up = await fetch(API_URL, {
+    const key = GIGA ? await gigaToken() : API_KEY;
+    const up = await fetch(GIGA ? GIGACHAT_URL : API_URL, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${API_KEY}` },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
       body: JSON.stringify(payload),
       signal: ac.signal,
     });
@@ -84,7 +109,7 @@ http.createServer(async (req, res) => {
     res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
     Readable.fromWeb(up.body).on("error", () => res.end()).pipe(res);
   } catch (e) {
-    if (e.name !== "AbortError" && !res.headersSent) send(res, 502, "Не удалось связаться с провайдером ИИ.");
+    if (e.name !== "AbortError" && !res.headersSent) send(res, 502, e.message?.startsWith("GigaChat") ? e.message : "Не удалось связаться с провайдером ИИ.");
     else res.end();
   }
 }).listen(PORT, () => console.log(`Готово: http://localhost:${PORT}`));
