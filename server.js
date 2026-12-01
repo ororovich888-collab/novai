@@ -84,26 +84,36 @@ http.createServer(async (req, res) => {
   try { b = JSON.parse(raw); } catch { return send(res, 400, "Некорректный JSON."); }
   if (!Array.isArray(b.messages) || !b.messages.length) return send(res, 400, "Нужен массив messages.");
 
-  const payload = {
-    model: GIGA ? (process.env.DEFAULT_MODEL || "GigaChat") : (b.model || DEFAULT_MODEL),
+  const base = {
     messages: b.messages.map((m) => ({ role: String(m.role), content: String(m.content) })),
     temperature: Number.isFinite(b.temperature) ? b.temperature : 0.7,
     stream: true,
   };
+  // DEFAULT_MODEL может содержать список через запятую: сервер пробует модели по очереди,
+  // если предыдущая перегружена (503), недоступна (404) или упёрлась в лимит (429).
+  const models = GIGA
+    ? [process.env.DEFAULT_MODEL || "GigaChat"]
+    : (b.model ? [b.model] : DEFAULT_MODEL.split(",").map((x) => x.trim()).filter(Boolean));
 
   const ac = new AbortController();
   res.on("close", () => ac.abort()); // кнопка «стоп» в браузере останавливает и запрос к провайдеру
   try {
     const key = GIGA ? await gigaToken() : API_KEY;
-    const up = await fetch(GIGA ? GIGACHAT_URL : API_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-      body: JSON.stringify(payload),
-      signal: ac.signal,
-    });
+    let up, errText = "";
+    for (let i = 0; i < models.length; i++) {
+      up = await fetch(GIGA ? GIGACHAT_URL : API_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+        body: JSON.stringify({ ...base, model: models[i] }),
+        signal: ac.signal,
+      });
+      if (up.ok) { console.log("модель:", models[i]); break; }
+      errText = await up.text();
+      console.warn(`${models[i]} → ${up.status}`);
+      if (![404, 429, 500, 503].includes(up.status) || i === models.length - 1) break;
+    }
     if (!up.ok) {
-      const t = await up.text();
-      let m = t; try { const j = JSON.parse(t); m = j.error?.message || j.message || t; } catch {}
+      let m = errText; try { const j = JSON.parse(errText); m = (Array.isArray(j) ? j[0] : j).error?.message || j.message || errText; } catch {}
       return send(res, up.status, `Провайдер ИИ: ${String(m).slice(0, 300)}`);
     }
     res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
