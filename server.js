@@ -21,6 +21,7 @@ const {
   DEFAULT_MODEL = "meta-llama/llama-3.3-70b-instruct:free",
   ACCESS_TOKEN = "",          // если задан — клиент обязан передать его как Bearer
   ALLOWED_ORIGIN = "*",       // для публичного размещения укажите свой домен
+  TAVILY_KEY = "",            // необязательно: ключ tavily.com для поиска (иначе DuckDuckGo)
   RATE_LIMIT = 30,            // запросов в минуту с одного IP
   // --- GigaChat (Сбер). Включается, если задан GIGACHAT_AUTH_KEY ---
   GIGACHAT_AUTH_KEY = "",     // «Ключ авторизации» из личного кабинета Studio
@@ -72,6 +73,27 @@ const send = (res, code, obj) => {
   res.end(JSON.stringify({ error: { message: obj } }));
 };
 
+const clean = (t) => t.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ").trim();
+async function webSearch(q) {
+  if (TAVILY_KEY) {
+    const r = await fetch("https://api.tavily.com/search", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ api_key: TAVILY_KEY, query: q, max_results: 5 }), signal: AbortSignal.timeout(15000) });
+    if (!r.ok) throw new Error("Tavily " + r.status);
+    return ((await r.json()).results || []).map((x) => ({ title: x.title, url: x.url, snippet: String(x.content || "").slice(0, 400) }));
+  }
+  const r = await fetch("https://html.duckduckgo.com/html/?q=" + encodeURIComponent(q), {
+    headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36", "Accept-Language": "ru,en;q=0.8" }, signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error("DuckDuckGo " + r.status);
+  const html = await r.text(), out = [];
+  const re = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?<a[^>]+class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g;
+  for (let m; (m = re.exec(html)) && out.length < 5;) {
+    let url = m[1].replace(/&amp;/g, "&");
+    try { const u = new URL(url, "https://duckduckgo.com"); url = u.searchParams.get("uddg") || u.href; } catch {}
+    if (/^https?:\/\//.test(url)) out.push({ title: clean(m[2]), url, snippet: clean(m[3]).slice(0, 400) });
+  }
+  return out;
+}
+
 http.createServer(async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", ALLOWED_ORIGIN);
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
@@ -87,6 +109,17 @@ http.createServer(async (req, res) => {
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
     return res.end(JSON.stringify({ models: list, default: list[0]?.id || null }));
   }
+  if (req.method === "GET" && req.url.startsWith("/api/search")) {
+    if (ACCESS_TOKEN && req.headers.authorization !== `Bearer ${ACCESS_TOKEN}`) return send(res, 401, "Неверный токен доступа.");
+    if (limited(req.socket.remoteAddress)) return send(res, 429, "Слишком много запросов, подождите минуту.");
+    const q = (new URL(req.url, "http://x").searchParams.get("q") || "").slice(0, 300);
+    if (!q) return send(res, 400, "Пустой запрос.");
+    try {
+      const results = await webSearch(q);
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      return res.end(JSON.stringify({ results }));
+    } catch (e) { return send(res, 502, "Поиск недоступен: " + e.message); }
+  }
   if (req.method !== "POST" || req.url !== "/api/chat") return send(res, 404, "Не найдено");
 
   if (ACCESS_TOKEN && req.headers.authorization !== `Bearer ${ACCESS_TOKEN}`)
@@ -94,14 +127,17 @@ http.createServer(async (req, res) => {
   if (!API_KEY && !GIGA) return send(res, 500, "На сервере не задан API_KEY.");
   if (limited(req.socket.remoteAddress)) return send(res, 429, "Слишком много запросов, подождите минуту.");
 
-  let raw = "";
-  for await (const ch of req) { raw += ch; if (raw.length > 1e6) return send(res, 413, "Запрос слишком большой."); }
+  req.setEncoding("utf8"); let raw = "";
+  for await (const ch of req) { raw += ch; if (raw.length > 8e6) return send(res, 413, "Запрос слишком большой (до ~8 МБ)."); }
   let b;
   try { b = JSON.parse(raw); } catch { return send(res, 400, "Некорректный JSON."); }
   if (!Array.isArray(b.messages) || !b.messages.length) return send(res, 400, "Нужен массив messages.");
 
   const base = {
-    messages: b.messages.map((m) => ({ role: String(m.role), content: String(m.content) })),
+    messages: b.messages.map((m) => ({ role: String(m.role), content: Array.isArray(m.content)
+      ? m.content.filter((p) => (p?.type === "text" && typeof p.text === "string") || (p?.type === "image_url" && /^data:image\//.test(p.image_url?.url || "")))
+          .map((p) => (p.type === "text" ? { type: "text", text: p.text } : { type: "image_url", image_url: { url: p.image_url.url } }))
+      : String(m.content) })),
     temperature: Number.isFinite(b.temperature) ? b.temperature : 0.7,
     stream: true,
   };
