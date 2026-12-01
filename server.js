@@ -2,6 +2,7 @@
 // Ключ провайдера хранится только в переменных окружения (файл .env), в браузер не попадает.
 const http = require("http");
 const fs = require("fs");
+const fsp = fs.promises;
 const path = require("path");
 const { Readable } = require("stream");
 const crypto = require("crypto");
@@ -19,10 +20,27 @@ const {
   API_URL = "https://openrouter.ai/api/v1/chat/completions",
   API_KEY = "",
   DEFAULT_MODEL = "meta-llama/llama-3.3-70b-instruct:free",
-  ACCESS_TOKEN = "",          // если задан — клиент обязан передать его как Bearer
+  ACCESS_TOKEN = "",          // если задан — клиент с этим токеном работает без лимитов (это вы, владелец)
   ALLOWED_ORIGIN = "*",       // для публичного размещения укажите свой домен
   TAVILY_KEY = "",            // необязательно: ключ tavily.com для поиска (иначе DuckDuckGo)
-  RATE_LIMIT = 30,            // запросов в минуту с одного IP
+  RATE_LIMIT = 30,            // запросов в минуту с одного IP (защита от всплесков)
+  // --- Постоянное хранилище. Выберите ОДИН вариант (см. .env.example) ---
+  DATA_DIR = "",              // папка для файлов; на Render — путь монтирования платного диска, напр. /var/data
+  SUPABASE_URL = "",          // ИЛИ внешняя бесплатная БД: https://xxxx.supabase.co
+  SUPABASE_KEY = "",          //   секретный ключ (service_role / secret) — только на сервере!
+  // --- Лимиты на аккаунт, в сутки (0 = без лимита) ---
+  DAILY_LIMIT = 50,           // сообщений ИИ
+  IMAGE_LIMIT = 5,            // картинок (они дороже текста)
+  SEARCH_LIMIT = 30,          // поисков в интернете
+  LIMIT_TZ = "Europe/Moscow", // когда наступает новый день
+  UNLIMITED_USERS = "",       // логины через запятую, для которых лимитов нет
+  // --- Генерация картинок («NovAI Art»). Включается, если задан IMAGE_MODEL ---
+  IMAGE_MODEL = "",           // настоящая модель провайдера; пользователи её не видят
+  IMAGE_API_URL = "",         // по умолчанию берётся из API_URL
+  IMAGE_API_KEY = "",         // по умолчанию = API_KEY
+  IMAGE_STYLE = "",           // "openrouter" (картинка приходит из chat/completions) или "openai" (/images/generations)
+  IMAGE_MODALITIES = "image,text", // только для openrouter; для чисто графических моделей (Flux и т.п.) — "image"
+  IMAGE_SIZE = "1024x1024",   // только для openai-стиля
   // --- GigaChat (Сбер). Включается, если задан GIGACHAT_AUTH_KEY ---
   GIGACHAT_AUTH_KEY = "",     // «Ключ авторизации» из личного кабинета Studio
   GIGACHAT_SCOPE = "GIGACHAT_API_PERS",
@@ -61,28 +79,147 @@ async function gigaToken() {
 
 if (!API_KEY && !GIGA) console.warn("⚠ API_KEY не задан — запросы к ИИ будут отклонены.");
 
-const hits = new Map();
-const limited = (ip) => {
-  const now = Date.now(), a = (hits.get(ip) || []).filter((t) => now - t < 60000);
-  a.push(now); hits.set(ip, a);
-  return a.length > RATE_LIMIT;
-};
+// ---------- Картинки («NovAI Art») ----------
+const IMG_STYLE = IMAGE_STYLE || (/openrouter/i.test(IMAGE_API_URL || API_URL) ? "openrouter" : "openai");
+const IMG_URL = IMAGE_API_URL || (IMG_STYLE === "openrouter" ? API_URL : API_URL.replace(/\/chat\/completions\/?$/, "/images/generations"));
+const IMG_KEY = IMAGE_API_KEY || API_KEY;
+const IMG_ON = !!(IMAGE_MODEL && IMG_KEY && IMG_URL);
+const IMG_ALIAS = { id: "novai-art", label: "NovAI Art · рисует картинки" };
+if (IMAGE_MODEL && !IMG_ON) console.warn("⚠ IMAGE_MODEL задан, но нет ключа или адреса — картинки отключены.");
 
-const send = (res, code, obj) => {
-  res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" });
-  res.end(JSON.stringify({ error: { message: obj } }));
-};
+// Прячем реальные названия моделей из текстов ошибок провайдера.
+const hide = (s) => String(s).replace(/models\/[\w.\-]+|(?:google|openai|meta-llama|black-forest-labs|stability-ai)\/[\w.\-:]+|gemini[\w.\-]*|imagen[\w.\-]*|gpt-image[\w.\-]*|dall-e[\w.\-]*/gi, "модель");
+const provMsg = (txt) => { let m = txt; try { const j = JSON.parse(txt); m = (Array.isArray(j) ? j[0] : j).error?.message || j.message || txt; } catch {} return hide(m).slice(0, 300); };
+
+async function genImage(prompt, signal) {
+  const headers = { "Content-Type": "application/json", Authorization: `Bearer ${IMG_KEY}` };
+  let body;
+  if (IMG_STYLE === "openrouter")
+    body = { model: IMAGE_MODEL, messages: [{ role: "user", content: prompt }], modalities: IMAGE_MODALITIES.split(",").map((s) => s.trim()).filter(Boolean) };
+  else {
+    body = { model: IMAGE_MODEL, prompt, n: 1, size: IMAGE_SIZE };
+    if (!/^gpt-image/i.test(IMAGE_MODEL)) body.response_format = "b64_json";
+  }
+  const r = await fetch(IMG_URL, { method: "POST", headers, body: JSON.stringify(body), signal });
+  const txt = await r.text();
+  if (!r.ok) { const e = new Error(provMsg(txt)); e.status = r.status; throw e; }
+  let j; try { j = JSON.parse(txt); } catch { j = null; }
+  let img = "", note = "";
+  if (IMG_STYLE === "openrouter") {
+    const m = j?.choices?.[0]?.message, im = m?.images?.[0];
+    img = im?.image_url?.url || im?.imageUrl?.url || "";
+    note = typeof m?.content === "string" ? m.content : "";
+  } else {
+    const d = j?.data?.[0];
+    if (d?.b64_json) img = "data:image/png;base64," + d.b64_json;
+    else if (/^https:\/\//.test(d?.url || "")) {
+      const ir = await fetch(d.url, { signal });
+      const buf = Buffer.from(await ir.arrayBuffer());
+      if (ir.ok && buf.length < 15e6) img = `data:${ir.headers.get("content-type") || "image/png"};base64,${buf.toString("base64")}`;
+    }
+  }
+  if (!/^data:image\//.test(img)) {
+    const e = new Error(note ? hide(note).slice(0, 250) : "Модель не вернула картинку. Попробуйте переформулировать запрос.");
+    e.status = 422; throw e;
+  }
+  return img;
+}
+
+// ---------- Постоянное хранилище ----------
+// Два режима, код приложения одинаков:
+//   • SUPABASE_URL + SUPABASE_KEY — внешняя БД (работает и на бесплатном Render);
+//   • иначе — файлы в DATA_DIR (на Render нужен платный диск, иначе всё пропадёт при перезапуске).
+const DATA = DATA_DIR || path.join(__dirname, "data");
+const SB = !!(SUPABASE_URL && SUPABASE_KEY);
+const sbBase = SUPABASE_URL.replace(/\/+$/, "") + "/rest/v1/kv";
+const sbHead = { apikey: SUPABASE_KEY, "Content-Type": "application/json" };
+if (SUPABASE_KEY.startsWith("eyJ")) sbHead.Authorization = "Bearer " + SUPABASE_KEY; // старые ключи — JWT, новые (sb_secret_…) идут только в apikey
+const sha1 = (s) => crypto.createHash("sha1").update(s).digest("hex");
+// Имена файлов совместимы со старой версией: users.json и u_<sha1 логина>.json
+const fileOf = (k) => path.join(DATA, k === "users" ? "users.json" : k.startsWith("u:") ? "u_" + sha1(k.slice(2)) + ".json" : "k_" + sha1(k) + ".json");
+
+async function kvGet(k) {
+  if (SB) {
+    const r = await fetch(`${sbBase}?k=eq.${encodeURIComponent(k)}&select=v`, { headers: sbHead, signal: AbortSignal.timeout(20000) });
+    if (!r.ok) throw new Error(`хранилище ответило ${r.status}`);
+    const a = await r.json();
+    return a.length ? a[0].v : null;
+  }
+  try { return JSON.parse(await fsp.readFile(fileOf(k), "utf8")); }
+  catch (e) { if (e.code === "ENOENT") return null; throw e; }
+}
+async function kvSet(k, v) {
+  if (SB) {
+    const r = await fetch(sbBase, { method: "POST", headers: { ...sbHead, Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: JSON.stringify({ k, v }), signal: AbortSignal.timeout(30000) });
+    if (!r.ok) throw new Error(`хранилище ответило ${r.status}`);
+    return;
+  }
+  const f = fileOf(k), t = f + "." + crypto.randomBytes(4).toString("hex") + ".tmp";
+  await fsp.writeFile(t, JSON.stringify(v)); await fsp.rename(t, f);
+}
 
 const { REQUIRE_LOGIN = "1", ALLOW_REGISTER = "1", AUTH_SECRET = "", GOOGLE_CLIENT_ID = "" } = process.env;
-const DATA = path.join(__dirname, "data"); try { fs.mkdirSync(DATA, { recursive: true }); } catch {}
-const SECRET = AUTH_SECRET || (() => { const f = path.join(DATA, ".secret"); try { return fs.readFileSync(f, "utf8"); } catch { const v = crypto.randomBytes(32).toString("hex"); try { fs.writeFileSync(f, v); } catch {} return v; } })();
-const uf = path.join(DATA, "users.json");
-const users = () => { try { return JSON.parse(fs.readFileSync(uf, "utf8")); } catch { return {}; } };
+let SECRET = "";
+let USERS = {};                    // все аккаунты держим в памяти; запись — сразу в хранилище
+let usersQ = Promise.resolve();
+const saveUsers = () => { const p = usersQ.then(() => kvSet("users", USERS)); usersQ = p.catch(() => {}); return p; };
 const hash = (p, sl) => crypto.scryptSync(p, sl, 32).toString("hex");
 const mac = (v) => crypto.createHmac("sha256", SECRET).update(v).digest("base64url");
 const sign = (n) => { const b = Buffer.from(n).toString("base64url"), e = Date.now() + 30 * 864e5; return `${b}.${e}.${mac(b + "." + e)}`; };
 const who = (req) => { const [b, e, sg] = (req.headers.authorization || "").replace(/^Bearer /, "").split("."); return sg && +e > Date.now() && sg === mac(b + "." + e) ? Buffer.from(b, "base64url").toString() : null; };
 const allowed = (req) => (!ACCESS_TOKEN && !REQUIRE_LOGIN) || (ACCESS_TOKEN && req.headers.authorization === `Bearer ${ACCESS_TOKEN}`) || (REQUIRE_LOGIN && !!who(req));
+
+// ---------- Лимиты ----------
+// IP-лимит — только от всплесков. Суточный лимит считается по аккаунту.
+const hits = new Map();
+const ipOf = (req) => String(req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || "?";
+const limited = (ip) => {
+  const now = Date.now(), a = (hits.get(ip) || []).filter((t) => now - t < 60000);
+  a.push(now); hits.set(ip, a);
+  return a.length > RATE_LIMIT;
+};
+setInterval(() => { const now = Date.now(); for (const [k, a] of hits) if (!a.length || now - a[a.length - 1] > 60000) hits.delete(k); }, 60000).unref();
+
+const num = (v, d) => (v !== "" && Number.isFinite(+v) ? +v : d);
+const LIM = { chat: num(DAILY_LIMIT, 50), img: num(IMAGE_LIMIT, 5), search: num(SEARCH_LIMIT, 30) };
+const FREE = new Set(UNLIMITED_USERS.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+const RESET = LIMIT_TZ === "Europe/Moscow" ? "в полночь по Москве" : `в полночь (${LIMIT_TZ})`;
+let usage = { day: "", u: {} }, dirty = false;
+const dayKey = () => { try { return new Date().toLocaleDateString("sv-SE", { timeZone: LIMIT_TZ }); } catch { return new Date().toISOString().slice(0, 10); } };
+function roll() { const d = dayKey(); if (usage.day !== d) { usage = { day: d, u: {} }; dirty = true; } }
+// Кого считаем: владельца с ACCESS_TOKEN и логины из UNLIMITED_USERS — никого (null); остальных — по аккаунту.
+function subjectOf(req) {
+  if (ACCESS_TOKEN && req.headers.authorization === `Bearer ${ACCESS_TOKEN}`) return null;
+  const n = who(req);
+  if (n) return FREE.has(n) ? null : "u:" + n;
+  return "ip:" + ipOf(req); // без входа (только если REQUIRE_LOGIN=0)
+}
+function spend(subj, kind) {
+  const lim = LIM[kind];
+  if (!subj || !lim) return { ok: true, left: null, limit: null };
+  roll();
+  const u = (usage.u[subj] ||= { chat: 0, img: 0, search: 0 });
+  if (u[kind] >= lim) return { ok: false, left: 0, limit: lim };
+  u[kind]++; dirty = true;
+  return { ok: true, left: lim - u[kind], limit: lim };
+}
+function refund(subj, kind) { const u = subj && usage.u[subj]; if (u && u[kind] > 0) { u[kind]--; dirty = true; } } // провайдер упал — запрос не считаем
+function quotaOf(subj) {
+  roll(); const u = (subj && usage.u[subj]) || {};
+  const q = (k) => ({ used: u[k] || 0, limit: subj && LIM[k] ? LIM[k] : null });
+  return { chat: q("chat"), img: q("img"), search: q("search") };
+}
+async function flushUsage() {
+  if (!dirty) return; dirty = false;
+  try { await kvSet("usage", usage); } catch (e) { dirty = true; console.warn("usage:", e.message); }
+}
+
+const send = (res, code, msg, errCode) => {
+  res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify({ error: { message: msg, code: errCode } }));
+};
+const json = (res, code, obj) => { res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify(obj)); };
 async function readJson(req, lim) { req.setEncoding("utf8"); let raw = ""; for await (const c of req) { raw += c; if (raw.length > lim) throw new Error("big"); } return JSON.parse(raw || "{}"); }
 const STATIC = { "/manifest.webmanifest": "application/manifest+json", "/sw.js": "text/javascript", "/icon-192.png": "image/png", "/icon-512.png": "image/png" };
 const clean = (t) => t.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ").trim();
@@ -106,10 +243,11 @@ async function webSearch(q) {
   return out;
 }
 
-http.createServer(async (req, res) => {
+async function handle(req, res) {
   res.setHeader("Access-Control-Allow-Origin", ALLOWED_ORIGIN);
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
   res.setHeader("Access-Control-Allow-Methods", "POST, GET, PUT, OPTIONS");
+  res.setHeader("Access-Control-Expose-Headers", "X-Quota");
   if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
 
   if (req.method === "GET" && (req.url === "/" || req.url === "/index.html")) {
@@ -120,69 +258,99 @@ http.createServer(async (req, res) => {
     res.writeHead(200, { "Content-Type": STATIC[req.url], "Cache-Control": "no-cache" });
     return fs.createReadStream(path.join(__dirname, req.url.slice(1))).on("error", () => res.end()).pipe(res);
   }
-  if (req.method === "GET" && req.url === "/api/config") {
-    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-    return res.end(JSON.stringify({ googleClientId: GOOGLE_CLIENT_ID || null }));
-  }
+  if (req.method === "GET" && req.url === "/api/config") return json(res, 200, { googleClientId: GOOGLE_CLIENT_ID || null });
+
   if (req.url === "/api/google" && req.method === "POST") {
     if (!GOOGLE_CLIENT_ID) return send(res, 404, "Вход через Google не настроен.");
-    if (limited(req.socket.remoteAddress)) return send(res, 429, "Слишком много запросов, подождите минуту.");
+    if (limited(ipOf(req))) return send(res, 429, "Слишком много запросов, подождите минуту.");
     let b; try { b = await readJson(req, 1e4); } catch { return send(res, 400, "Некорректный запрос."); }
+    let j;
     try {
       const r = await fetch("https://oauth2.googleapis.com/tokeninfo?id_token=" + encodeURIComponent(String(b.credential || "")), { signal: AbortSignal.timeout(10000) });
-      const j = await r.json();
+      j = await r.json();
       if (!r.ok || j.aud !== GOOGLE_CLIENT_ID || String(j.email_verified) !== "true" || !j.email) return send(res, 401, "Google не подтвердил вход.");
-      const n = String(j.email).toLowerCase(), us = users();
-      if (!us[n]) {
-        if (ALLOW_REGISTER === "0") return send(res, 403, "Регистрация закрыта.");
-        us[n] = { g: 1 }; fs.writeFileSync(uf, JSON.stringify(us));
-      }
-      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-      return res.end(JSON.stringify({ token: sign(n), user: n }));
     } catch { return send(res, 502, "Не удалось проверить вход через Google."); }
+    const n = String(j.email).toLowerCase();
+    if (!USERS[n]) {
+      if (ALLOW_REGISTER === "0") return send(res, 403, "Регистрация закрыта.");
+      USERS[n] = { g: 1 };
+      try { await saveUsers(); } catch (e) { delete USERS[n]; console.error("users:", e.message); return send(res, 503, "Хранилище недоступно, попробуйте позже."); }
+    }
+    return json(res, 200, { token: sign(n), user: n });
   }
   if (req.url === "/api/auth" && req.method === "POST") {
-    if (limited(req.socket.remoteAddress)) return send(res, 429, "Слишком много запросов, подождите минуту.");
+    if (limited(ipOf(req))) return send(res, 429, "Слишком много запросов, подождите минуту.");
     let b; try { b = await readJson(req, 1e4); } catch { return send(res, 400, "Некорректный запрос."); }
-    const n = String(b.user || "").trim().toLowerCase(), pw = String(b.pass || ""), us = users();
+    const n = String(b.user || "").trim().toLowerCase(), pw = String(b.pass || "");
     if (!/^[\w.\-]{3,32}$/.test(n) || pw.length < 6) return send(res, 400, "Логин: 3–32 символа (буквы, цифры, . _ -), пароль: от 6 символов.");
     if (b.mode === "register") {
       if (ALLOW_REGISTER === "0") return send(res, 403, "Регистрация закрыта.");
-      if (us[n]) return send(res, 409, "Такой логин уже занят.");
-      const sl = crypto.randomBytes(16).toString("hex"); us[n] = { s: sl, h: hash(pw, sl) }; fs.writeFileSync(uf, JSON.stringify(us));
-    } else if (!us[n] || us[n].h !== hash(pw, us[n].s)) return send(res, 401, "Неверный логин или пароль.");
-    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-    return res.end(JSON.stringify({ token: sign(n), user: n }));
+      if (USERS[n]) return send(res, 409, "Такой логин уже занят.");
+      const sl = crypto.randomBytes(16).toString("hex"); USERS[n] = { s: sl, h: hash(pw, sl) };
+      try { await saveUsers(); } catch (e) { delete USERS[n]; console.error("users:", e.message); return send(res, 503, "Хранилище недоступно, попробуйте позже."); }
+    } else if (!USERS[n] || !USERS[n].s || USERS[n].h !== hash(pw, USERS[n].s)) return send(res, 401, "Неверный логин или пароль.");
+    return json(res, 200, { token: sign(n), user: n });
   }
   if (req.url === "/api/sync" && (req.method === "GET" || req.method === "PUT")) {
     const n = who(req); if (!n) return send(res, 401, "Нужно войти в аккаунт.");
-    const f = path.join(DATA, "u_" + crypto.createHash("sha1").update(n).digest("hex") + ".json");
-    if (req.method === "GET") { res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" }); return res.end(fs.existsSync(f) ? fs.readFileSync(f) : "{}"); }
-    try { const b = await readJson(req, 8e6); fs.writeFileSync(f + ".tmp", JSON.stringify(b)); fs.renameSync(f + ".tmp", f); } catch { return send(res, 400, "Не удалось сохранить."); }
-    res.writeHead(200, { "Content-Type": "application/json" }); return res.end("{}");
+    if (req.method === "GET") {
+      try { return json(res, 200, (await kvGet("u:" + n)) || {}); }
+      catch (e) { console.error("sync get:", e.message); return send(res, 503, "Хранилище недоступно."); }
+    }
+    let b; try { b = await readJson(req, 8e6); } catch { return send(res, 400, "Не удалось сохранить: некорректные данные или слишком большой объём."); }
+    if (!b || typeof b !== "object" || !Array.isArray(b.chats)) return send(res, 400, "Не удалось сохранить: некорректные данные.");
+    try { await kvSet("u:" + n, b); } catch (e) { console.error("sync put:", e.message); return send(res, 503, "Хранилище недоступно, данные не сохранены."); }
+    return json(res, 200, {});
   }
   if (req.method === "GET" && req.url === "/api/models") {
     const list = GIGA ? [] : Object.entries(ALIASES).map(([id, v]) => ({ id, label: v.label }));
-    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-    return res.end(JSON.stringify({ models: list, default: list[0]?.id || null }));
+    return json(res, 200, { models: list, default: list[0]?.id || null, image: IMG_ON ? IMG_ALIAS : null });
+  }
+  if (req.method === "GET" && req.url === "/api/usage") {
+    if (!allowed(req)) return send(res, 401, "Нужно войти в аккаунт.");
+    return json(res, 200, quotaOf(subjectOf(req)));
   }
   if (req.method === "GET" && req.url.startsWith("/api/search")) {
     if (!allowed(req)) return send(res, 401, "Неверный токен доступа.");
-    if (limited(req.socket.remoteAddress)) return send(res, 429, "Слишком много запросов, подождите минуту.");
+    if (limited(ipOf(req))) return send(res, 429, "Слишком много запросов, подождите минуту.");
     const q = (new URL(req.url, "http://x").searchParams.get("q") || "").slice(0, 300);
     if (!q) return send(res, 400, "Пустой запрос.");
-    try {
-      const results = await webSearch(q);
-      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-      return res.end(JSON.stringify({ results }));
-    } catch (e) { return send(res, 502, "Поиск недоступен: " + e.message); }
+    const subj = subjectOf(req), sq = spend(subj, "search");
+    if (!sq.ok) return send(res, 429, `Лимит поисков на сегодня исчерпан (${sq.limit}). Он обновится ${RESET}.`, "limit");
+    try { return json(res, 200, { results: await webSearch(q) }); }
+    catch (e) { refund(subj, "search"); return send(res, 502, "Поиск недоступен: " + e.message); }
   }
+
+  if (req.method === "POST" && req.url === "/api/image") {
+    if (!allowed(req)) return send(res, 401, "Нужно войти в аккаунт.");
+    if (!IMG_ON) return send(res, 404, "Генерация картинок не настроена на сервере.");
+    if (limited(ipOf(req))) return send(res, 429, "Слишком много запросов, подождите минуту.");
+    let b; try { b = await readJson(req, 2e4); } catch { return send(res, 400, "Некорректный запрос."); }
+    const prompt = String(b.prompt || "").replace(/\s+/g, " ").trim().slice(0, 1000);
+    if (prompt.length < 2) return send(res, 400, "Опишите, что нужно нарисовать.");
+    const subj = subjectOf(req), q = spend(subj, "img");
+    if (!q.ok) return send(res, 429, `Лимит картинок на сегодня исчерпан (${q.limit}). Он обновится ${RESET}.`, "limit");
+    const ac = new AbortController(); let timedOut = false;
+    const to = setTimeout(() => { timedOut = true; ac.abort(); }, 120000);
+    res.on("close", () => ac.abort());
+    try {
+      const image = await genImage(prompt, ac.signal);
+      return json(res, 200, { image });
+    } catch (e) {
+      if (e.name === "AbortError" && !timedOut) return res.end(); // пользователь нажал «стоп»
+      refund(subj, "img");
+      if (timedOut) return send(res, 504, "Картинка не успела нарисоваться. Попробуйте ещё раз.");
+      console.warn("image:", e.status || "", e.message);
+      return send(res, e.status === 429 ? 429 : e.status === 422 ? 422 : 502, "Не удалось нарисовать: " + hide(e.message).slice(0, 300));
+    } finally { clearTimeout(to); }
+  }
+
   if (req.method !== "POST" || req.url !== "/api/chat") return send(res, 404, "Не найдено");
 
   if (!allowed(req))
     return send(res, 401, "Неверный токен доступа. Укажите его в настройках чата.");
   if (!API_KEY && !GIGA) return send(res, 500, "На сервере не задан API_KEY.");
-  if (limited(req.socket.remoteAddress)) return send(res, 429, "Слишком много запросов, подождите минуту.");
+  if (limited(ipOf(req))) return send(res, 429, "Слишком много запросов, подождите минуту.");
 
   req.setEncoding("utf8"); let raw = "";
   for await (const ch of req) { raw += ch; if (raw.length > 8e6) return send(res, 413, "Запрос слишком большой (до ~8 МБ)."); }
@@ -211,6 +379,10 @@ http.createServer(async (req, res) => {
   else if (b.model) return send(res, 400, "Неизвестная модель. Выберите модель из списка.");
   else models = DEFAULT_MODEL.split(",").map((x) => x.trim()).filter(Boolean);
 
+  // Суточный лимит на аккаунт. Списываем до запроса, возвращаем, если провайдер не ответил.
+  const subj = subjectOf(req), q = spend(subj, "chat");
+  if (!q.ok) return send(res, 429, `Дневной лимит исчерпан: ${q.limit} сообщений в сутки. Он обновится ${RESET}.`, "limit");
+
   const ac = new AbortController();
   res.on("close", () => ac.abort()); // кнопка «стоп» в браузере останавливает и запрос к провайдеру
   try {
@@ -229,13 +401,41 @@ http.createServer(async (req, res) => {
       if (![404, 429, 500, 503].includes(up.status) || i === models.length - 1) break;
     }
     if (!up.ok) {
-      let m = errText; try { const j = JSON.parse(errText); m = (Array.isArray(j) ? j[0] : j).error?.message || j.message || errText; } catch {}
-      return send(res, up.status, `Провайдер ИИ: ${String(m).replace(/models\/[\w.\-]+|gemini[\w.\-]*/gi, "модель").slice(0, 300)}`);
+      refund(subj, "chat");
+      return send(res, up.status, `Провайдер ИИ: ${provMsg(errText)}`);
     }
-    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive", ...(q.limit ? { "X-Quota": `${q.left}/${q.limit}` } : {}) });
     Readable.fromWeb(up.body).on("error", () => res.end()).pipe(res);
   } catch (e) {
-    if (e.name !== "AbortError" && !res.headersSent) send(res, 502, e.message?.startsWith("GigaChat") ? e.message : "Не удалось связаться с провайдером ИИ.");
+    if (e.name !== "AbortError" && !res.headersSent) { refund(subj, "chat"); send(res, 502, e.message?.startsWith("GigaChat") ? e.message : "Не удалось связаться с провайдером ИИ."); }
     else res.end();
   }
-}).listen(PORT, () => console.log(`Готово: http://localhost:${PORT}`));
+}
+
+// ---------- Запуск ----------
+async function boot() {
+  if (!SB) await fsp.mkdir(DATA, { recursive: true });
+  // Если хранилище недоступно, сервер НЕ стартует: так он не перезапишет аккаунты пустыми данными.
+  USERS = (await kvGet("users")) || {};
+  SECRET = AUTH_SECRET || (await kvGet("secret"));
+  if (!SECRET) { SECRET = crypto.randomBytes(32).toString("hex"); await kvSet("secret", SECRET); }
+  const u = await kvGet("usage"); if (u?.day) usage = u; roll();
+  console.log(`Хранилище: ${SB ? "Supabase" : "файлы в " + DATA}. Аккаунтов: ${Object.keys(USERS).length}.`);
+  console.log(`Лимиты в сутки на аккаунт: сообщений ${LIM.chat || "∞"}, картинок ${LIM.img || "∞"}, поисков ${LIM.search || "∞"}.`);
+  console.log(`Картинки (NovAI Art): ${IMG_ON ? "включены" : "выключены (задайте IMAGE_MODEL)"}.`);
+  if (!SB && !DATA_DIR) console.warn("⚠ Данные лежат в папке проекта. На Render (без диска) они пропадут при перезапуске: задайте SUPABASE_URL и SUPABASE_KEY или DATA_DIR.");
+}
+boot().then(() => {
+  http.createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      console.error("ошибка запроса:", e);
+      if (!res.headersSent) send(res, 500, "Внутренняя ошибка сервера."); else res.end();
+    });
+  }).listen(PORT, () => console.log(`Готово: http://localhost:${PORT}`));
+  setInterval(flushUsage, 5000).unref();
+  for (const s of ["SIGTERM", "SIGINT"]) process.on(s, async () => { await flushUsage(); process.exit(0); });
+}).catch((e) => {
+  console.error("Не удалось подключить хранилище:", e.message);
+  if (SB) console.error("Проверьте SUPABASE_URL, SUPABASE_KEY и что таблица kv создана (SQL — в .env.example).");
+  process.exit(1);
+});
