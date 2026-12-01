@@ -73,6 +73,18 @@ const send = (res, code, obj) => {
   res.end(JSON.stringify({ error: { message: obj } }));
 };
 
+const { REQUIRE_LOGIN = "", ALLOW_REGISTER = "1", AUTH_SECRET = "" } = process.env;
+const DATA = path.join(__dirname, "data"); try { fs.mkdirSync(DATA, { recursive: true }); } catch {}
+const SECRET = AUTH_SECRET || (() => { const f = path.join(DATA, ".secret"); try { return fs.readFileSync(f, "utf8"); } catch { const v = crypto.randomBytes(32).toString("hex"); try { fs.writeFileSync(f, v); } catch {} return v; } })();
+const uf = path.join(DATA, "users.json");
+const users = () => { try { return JSON.parse(fs.readFileSync(uf, "utf8")); } catch { return {}; } };
+const hash = (p, sl) => crypto.scryptSync(p, sl, 32).toString("hex");
+const mac = (v) => crypto.createHmac("sha256", SECRET).update(v).digest("base64url");
+const sign = (n) => { const b = Buffer.from(n).toString("base64url"), e = Date.now() + 30 * 864e5; return `${b}.${e}.${mac(b + "." + e)}`; };
+const who = (req) => { const [b, e, sg] = (req.headers.authorization || "").replace(/^Bearer /, "").split("."); return sg && +e > Date.now() && sg === mac(b + "." + e) ? Buffer.from(b, "base64url").toString() : null; };
+const allowed = (req) => (!ACCESS_TOKEN && !REQUIRE_LOGIN) || (ACCESS_TOKEN && req.headers.authorization === `Bearer ${ACCESS_TOKEN}`) || (REQUIRE_LOGIN && !!who(req));
+async function readJson(req, lim) { req.setEncoding("utf8"); let raw = ""; for await (const c of req) { raw += c; if (raw.length > lim) throw new Error("big"); } return JSON.parse(raw || "{}"); }
+const STATIC = { "/manifest.webmanifest": "application/manifest+json", "/sw.js": "text/javascript", "/icon-192.png": "image/png", "/icon-512.png": "image/png" };
 const clean = (t) => t.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ").trim();
 async function webSearch(q) {
   if (TAVILY_KEY) {
@@ -97,12 +109,36 @@ async function webSearch(q) {
 http.createServer(async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", ALLOWED_ORIGIN);
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
-  res.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "POST, GET, PUT, OPTIONS");
   if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
 
   if (req.method === "GET" && (req.url === "/" || req.url === "/index.html")) {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     return fs.createReadStream(path.join(__dirname, "index.html")).pipe(res);
+  }
+  if (req.method === "GET" && STATIC[req.url]) {
+    res.writeHead(200, { "Content-Type": STATIC[req.url], "Cache-Control": "no-cache" });
+    return fs.createReadStream(path.join(__dirname, req.url.slice(1))).on("error", () => res.end()).pipe(res);
+  }
+  if (req.url === "/api/auth" && req.method === "POST") {
+    if (limited(req.socket.remoteAddress)) return send(res, 429, "Слишком много запросов, подождите минуту.");
+    let b; try { b = await readJson(req, 1e4); } catch { return send(res, 400, "Некорректный запрос."); }
+    const n = String(b.user || "").trim().toLowerCase(), pw = String(b.pass || ""), us = users();
+    if (!/^[\w.\-]{3,32}$/.test(n) || pw.length < 6) return send(res, 400, "Логин: 3–32 символа (буквы, цифры, . _ -), пароль: от 6 символов.");
+    if (b.mode === "register") {
+      if (ALLOW_REGISTER === "0") return send(res, 403, "Регистрация закрыта.");
+      if (us[n]) return send(res, 409, "Такой логин уже занят.");
+      const sl = crypto.randomBytes(16).toString("hex"); us[n] = { s: sl, h: hash(pw, sl) }; fs.writeFileSync(uf, JSON.stringify(us));
+    } else if (!us[n] || us[n].h !== hash(pw, us[n].s)) return send(res, 401, "Неверный логин или пароль.");
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+    return res.end(JSON.stringify({ token: sign(n), user: n }));
+  }
+  if (req.url === "/api/sync" && (req.method === "GET" || req.method === "PUT")) {
+    const n = who(req); if (!n) return send(res, 401, "Нужно войти в аккаунт.");
+    const f = path.join(DATA, "u_" + crypto.createHash("sha1").update(n).digest("hex") + ".json");
+    if (req.method === "GET") { res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" }); return res.end(fs.existsSync(f) ? fs.readFileSync(f) : "{}"); }
+    try { const b = await readJson(req, 8e6); fs.writeFileSync(f + ".tmp", JSON.stringify(b)); fs.renameSync(f + ".tmp", f); } catch { return send(res, 400, "Не удалось сохранить."); }
+    res.writeHead(200, { "Content-Type": "application/json" }); return res.end("{}");
   }
   if (req.method === "GET" && req.url === "/api/models") {
     const list = GIGA ? [] : Object.entries(ALIASES).map(([id, v]) => ({ id, label: v.label }));
@@ -110,7 +146,7 @@ http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ models: list, default: list[0]?.id || null }));
   }
   if (req.method === "GET" && req.url.startsWith("/api/search")) {
-    if (ACCESS_TOKEN && req.headers.authorization !== `Bearer ${ACCESS_TOKEN}`) return send(res, 401, "Неверный токен доступа.");
+    if (!allowed(req)) return send(res, 401, "Неверный токен доступа.");
     if (limited(req.socket.remoteAddress)) return send(res, 429, "Слишком много запросов, подождите минуту.");
     const q = (new URL(req.url, "http://x").searchParams.get("q") || "").slice(0, 300);
     if (!q) return send(res, 400, "Пустой запрос.");
@@ -122,7 +158,7 @@ http.createServer(async (req, res) => {
   }
   if (req.method !== "POST" || req.url !== "/api/chat") return send(res, 404, "Не найдено");
 
-  if (ACCESS_TOKEN && req.headers.authorization !== `Bearer ${ACCESS_TOKEN}`)
+  if (!allowed(req))
     return send(res, 401, "Неверный токен доступа. Укажите его в настройках чата.");
   if (!API_KEY && !GIGA) return send(res, 500, "На сервере не задан API_KEY.");
   if (limited(req.socket.remoteAddress)) return send(res, 429, "Слишком много запросов, подождите минуту.");
