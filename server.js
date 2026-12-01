@@ -73,7 +73,7 @@ const send = (res, code, obj) => {
   res.end(JSON.stringify({ error: { message: obj } }));
 };
 
-const { REQUIRE_LOGIN = "", ALLOW_REGISTER = "1", AUTH_SECRET = "" } = process.env;
+const { REQUIRE_LOGIN = "1", ALLOW_REGISTER = "1", AUTH_SECRET = "", GOOGLE_CLIENT_ID = "" } = process.env;
 const DATA = path.join(__dirname, "data"); try { fs.mkdirSync(DATA, { recursive: true }); } catch {}
 const SECRET = AUTH_SECRET || (() => { const f = path.join(DATA, ".secret"); try { return fs.readFileSync(f, "utf8"); } catch { const v = crypto.randomBytes(32).toString("hex"); try { fs.writeFileSync(f, v); } catch {} return v; } })();
 const uf = path.join(DATA, "users.json");
@@ -119,6 +119,27 @@ http.createServer(async (req, res) => {
   if (req.method === "GET" && STATIC[req.url]) {
     res.writeHead(200, { "Content-Type": STATIC[req.url], "Cache-Control": "no-cache" });
     return fs.createReadStream(path.join(__dirname, req.url.slice(1))).on("error", () => res.end()).pipe(res);
+  }
+  if (req.method === "GET" && req.url === "/api/config") {
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+    return res.end(JSON.stringify({ googleClientId: GOOGLE_CLIENT_ID || null }));
+  }
+  if (req.url === "/api/google" && req.method === "POST") {
+    if (!GOOGLE_CLIENT_ID) return send(res, 404, "Вход через Google не настроен.");
+    if (limited(req.socket.remoteAddress)) return send(res, 429, "Слишком много запросов, подождите минуту.");
+    let b; try { b = await readJson(req, 1e4); } catch { return send(res, 400, "Некорректный запрос."); }
+    try {
+      const r = await fetch("https://oauth2.googleapis.com/tokeninfo?id_token=" + encodeURIComponent(String(b.credential || "")), { signal: AbortSignal.timeout(10000) });
+      const j = await r.json();
+      if (!r.ok || j.aud !== GOOGLE_CLIENT_ID || String(j.email_verified) !== "true" || !j.email) return send(res, 401, "Google не подтвердил вход.");
+      const n = String(j.email).toLowerCase(), us = users();
+      if (!us[n]) {
+        if (ALLOW_REGISTER === "0") return send(res, 403, "Регистрация закрыта.");
+        us[n] = { g: 1 }; fs.writeFileSync(uf, JSON.stringify(us));
+      }
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      return res.end(JSON.stringify({ token: sign(n), user: n }));
+    } catch { return send(res, 502, "Не удалось проверить вход через Google."); }
   }
   if (req.url === "/api/auth" && req.method === "POST") {
     if (limited(req.socket.remoteAddress)) return send(res, 429, "Слишком много запросов, подождите минуту.");

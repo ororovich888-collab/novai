@@ -125,6 +125,31 @@ aside{width:280px;transition:transform .25s,margin .25s}
 [data-theme=light] .md pre .bar{background:#1b2030;color:#9aa3b8}
 .dn{position:absolute;right:18px;bottom:128px;width:36px;height:36px;border-radius:50%;background:var(--panel2);border:1px solid var(--line);display:grid;place-items:center;z-index:4;box-shadow:0 6px 18px #0005}.dn[hidden]{display:none}.dn .ic{transform:rotate(180deg)}
 .cnt{font-size:12px;color:var(--mut);white-space:nowrap}#mic.on{color:var(--err);border-color:var(--err)}
+
+#gate{position:fixed;inset:0;z-index:40;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:env(safe-area-inset-top,0) 20px calc(24px + env(safe-area-inset-bottom,0))}
+#gate[hidden]{display:none}
+.g-top{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px}
+.g-logo{width:84px;height:84px;border-radius:26px;background:linear-gradient(135deg,var(--ac),var(--ac2));display:grid;place-items:center;color:#0d1017;font-size:44px;font-weight:800;animation:glow 4s ease-in-out infinite}
+.g-name{font-size:38px;font-weight:700;letter-spacing:-.5px}
+.g-sub{color:var(--mut);font-size:14px;margin-top:-10px}
+.g-btns{width:100%;max-width:420px;display:flex;flex-direction:column;gap:12px}
+.g-btns[hidden]{display:none}
+.g-b{width:100%;min-height:54px;border-radius:999px;border:1px solid #3a4254;background:none;color:var(--tx);font-weight:600;font-size:16px;display:flex;align-items:center;justify-content:center;gap:12px;padding:0 18px;transition:.15s}
+.g-b:hover{border-color:var(--ac)}
+.g-b.w{background:#fff;color:#000;border:0;justify-content:flex-start;padding:0 12px;min-height:62px;text-align:left}
+.g-b.w small{display:block;color:#555;font-weight:400;font-size:13px}
+.g-b.w b{display:block;font-weight:650}
+.g-av{width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,var(--ac),var(--ac2));color:#0d1017;display:grid;place-items:center;font-weight:800;flex:none}
+.g-b.p{background:linear-gradient(135deg,var(--ac),var(--ac2));color:#0d1017;border:0}
+.g-err{color:var(--err);font-size:14px;min-height:20px;text-align:center}
+#gate .f{border-radius:14px;padding:14px 16px;font-size:16px;background:#0d1017}
+#toasts{z-index:60}
+
+.logo,.g-logo{background:none!important;overflow:hidden}
+.logo img,.g-logo img,.av img{width:100%;height:100%;display:block;object-fit:cover;border-radius:inherit}
+.msg.assistant .av{background:none;padding:0;overflow:hidden;border:0}
+.g-av{overflow:hidden}
+#gGoogle{display:flex;justify-content:center;min-height:44px}#gGoogle[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -144,9 +169,25 @@ aside{width:280px;transition:transform .25s,margin .25s}
 <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
 <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
 </defs></svg>
+<div id="gate" hidden>
+  <div class="g-top"><div class="g-logo"><img src="/icon-192.png" alt=""></div><div class="g-name">NovAI</div><div class="g-sub" id="gSub">Ваш личный ИИ-помощник</div></div>
+  <div class="g-btns" id="gHome">
+    <button class="g-b w" id="gLast" type="button" hidden><span class="g-av" id="gAv"></span><span><b id="gLn"></b><small>Продолжить под этим аккаунтом</small></span></button>
+    <div id="gGoogle" hidden></div>
+    <button class="g-b" id="gToLogin" type="button">Войти</button>
+    <button class="g-b" id="gToReg" type="button">Создать аккаунт</button>
+  </div>
+  <div class="g-btns" id="gForm" hidden>
+    <input class="f" id="gU" placeholder="Логин" autocomplete="username" maxlength="32" autocapitalize="none" spellcheck="false">
+    <input class="f" id="gP" type="password" placeholder="Пароль (от 6 символов)" autocomplete="current-password">
+    <div class="g-err" id="gErr"></div>
+    <button class="g-b p" id="gGo" type="button">Войти</button>
+    <button class="g-b" id="gBack" type="button">Назад</button>
+  </div>
+</div>
 <div class="app">
 <aside id="side">
-  <div class="brand"><div class="logo">N</div><span id="brandName">NovAI</span></div>
+  <div class="brand"><div class="logo"><img src="/icon-192.png" alt=""></div><span id="brandName">NovAI</span></div>
   <button class="new" id="newBtn"><svg class="ic" aria-hidden="true"><use href="#i-edit"/></svg> Новый чат</button>
   <input class="f srch" id="srch" type="search" placeholder="Поиск в чатах (Ctrl+K)" aria-label="Поиск">
   <div id="list"></div>
@@ -255,7 +296,7 @@ function msgEl(m,last){
   const d=document.createElement("div");d.className="msg "+m.role;
   const ai=m.role==="assistant";
   d.innerHTML="<div class='av'></div><div class='body'><div class='who'></div><div class='md'></div><div class='acts'></div></div>";
-  d.querySelector(".av").textContent=ai?S.set.name[0].toUpperCase():"Я";
+  if(ai)d.querySelector(".av").innerHTML="<img src='/icon-192.png' alt=''>";else d.querySelector(".av").textContent="Я";
   d.querySelector(".who").textContent=ai?S.set.name:"Вы";
   const el=d.querySelector(".md");
   if(ai){if(m.content){el.innerHTML=md(m.content);decorate(el,true)}else el.innerHTML="<span class='dots'><i></i><i></i><i></i></span>"}
@@ -275,6 +316,7 @@ function scrollDown(force){const m=$("#msgs");if(force||m.scrollHeight-m.scrollT
 
 function setBusy(v){busy=v;const g=$("#go");g.innerHTML=ic(v?"stop":"up");g.classList.toggle("stop",v);g.setAttribute("aria-label",v?"Остановить":"Отправить");g.title=v?"Остановить генерацию":"Отправить"}
 function send(text){
+  if(!S.acc){accDraw();return}
   text=(text??$("#inp").value).trim();if(!text&&ATT.length)text="Прочитай вложения и кратко расскажи, что в них.";if(!text||busy)return;
   if(!chat())newChat();const c=chat();
   const mm=text.match(/^запомни[:,]?\s+([\s\S]+)/i);if(mm&&S.memOn&&remember(mm[1]))toast("Запомнил","ok");
@@ -388,7 +430,36 @@ async function pull(){if(!S.acc)return;try{
   S.chats=[...m.values()].filter(c=>!del.has(c.id)).sort((a,b)=>(b.t||0)-(a.t||0));
   S.memory=[...new Set([...S.memory,...(j.memory||[])])].slice(-50);if(!chat())S.cur=S.chats[0]?.id||null;
   save();if(!busy)draw()}catch(e){}}
-function accDraw(){$("#accTxt").textContent=S.acc?"Вы вошли как "+S.acc.user:"Вход не выполнен";$("#accBtn").textContent=S.acc?"Выйти":"Войти"}
+function accDraw(){$("#accTxt").textContent=S.acc?"Вы вошли как "+S.acc.user:"Вход не выполнен";$("#accBtn").textContent=S.acc?"Выйти":"Войти";
+  if(S.acc){try{localStorage.setItem("novai_last",S.acc.user)}catch(e){}}
+  $("#gate").hidden=!!S.acc;if(!S.acc)gShow("home")}
+let gMode="login";
+function gShow(v){let last="";try{last=localStorage.getItem("novai_last")||""}catch(e){}
+  $("#gErr").textContent="";$("#gP").value="";
+  $("#gHome").hidden=v!=="home";$("#gForm").hidden=v==="home";
+  if(v==="home"){$("#gLast").hidden=!last;$("#gLn").textContent=last;$("#gAv").textContent=last.slice(0,2).toUpperCase();$("#gSub").textContent="Ваш личный ИИ-помощник"}
+  else{gMode=v;$("#gGo").textContent=v==="register"?"Создать аккаунт":"Войти";$("#gSub").textContent=v==="register"?"Придумайте логин и пароль":"Войдите в аккаунт";$("#gP").autocomplete=v==="register"?"new-password":"current-password"}}
+async function gSubmit(){const u=$("#gU").value.trim(),p=$("#gP").value;
+  if(!u||!p){$("#gErr").textContent="Введите логин и пароль";return}
+  $("#gGo").disabled=true;$("#gErr").textContent="";
+  try{const r=await fetch(api("/api/auth"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({user:u,pass:p,mode:gMode==="register"?"register":"login"})});
+    const j=await r.json();if(!r.ok)throw new Error(j.error?.message||r.status);
+    S.acc={user:j.user,token:j.token};$("#gP").value="";save();accDraw();toast("Вход выполнен","ok");pull()}
+  catch(e){$("#gErr").textContent=e.message}
+  $("#gGo").disabled=false}
+
+async function gCred(resp){try{const r=await fetch(api("/api/google"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({credential:resp.credential})});
+  const j=await r.json();if(!r.ok)throw new Error(j.error?.message||r.status);
+  S.acc={user:j.user,token:j.token};save();accDraw();toast("Вход выполнен","ok");pull()}catch(e){toast(e.message,"err")}}
+async function gInitGoogle(){try{const r=await fetch(api("/api/config"));const j=await r.json();if(!j.googleClientId)return;
+  await new Promise((ok,no)=>{const s=document.createElement("script");s.src="https://accounts.google.com/gsi/client";s.onload=ok;s.onerror=no;document.head.append(s)});
+  google.accounts.id.initialize({client_id:j.googleClientId,callback:gCred});
+  const el=$("#gGoogle");el.hidden=false;google.accounts.id.renderButton(el,{theme:"filled_black",size:"large",shape:"pill",text:"continue_with",width:Math.min(400,innerWidth-40),logo_alignment:"left"})}catch(e){}}
+$("#gToLogin").onclick=()=>{gShow("login");$("#gU").focus()};
+$("#gToReg").onclick=()=>{gShow("register");$("#gU").value="";$("#gU").focus()};
+$("#gLast").onclick=()=>{let l="";try{l=localStorage.getItem("novai_last")||""}catch(e){}gShow("login");$("#gU").value=l;$("#gP").focus()};
+$("#gBack").onclick=()=>gShow("home");$("#gGo").onclick=gSubmit;
+$("#gP").addEventListener("keydown",e=>{if(e.key==="Enter")gSubmit()});$("#gU").addEventListener("keydown",e=>{if(e.key==="Enter")$("#gP").focus()});
 $("#accBtn").onclick=()=>{if(S.acc){S.acc=null;save();accDraw();toast("Вы вышли")}else $("#adlg").showModal()};
 async function auth(mode){try{const r=await fetch(api("/api/auth"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({user:$("#aU").value,pass:$("#aP").value,mode})});
   const j=await r.json();if(!r.ok)throw new Error(j.error?.message||r.status);S.acc={user:j.user,token:j.token};$("#aP").value="";$("#adlg").close();save();accDraw();toast("Вход выполнен","ok");pull()}catch(e){toast(e.message,"err")}}
@@ -512,7 +583,7 @@ $("#srch").oninput=drawList;
 document.addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();if(innerWidth>800)$(".app").classList.remove("collapsed");else openSide();$("#srch").focus()}});
 function editMsg(m){const c=chat(),i=c.messages.indexOf(m),t=prompt("Изменить сообщение",m.content);if(t===null||!t.trim())return;c.messages.length=i;c.messages.push({role:"user",content:t.trim()});generate(c)}
 
-load();applyTheme();accDraw();pull();loadModels();if(!S.chats.length||!chat()){S.cur=S.chats[0]?.id||null;if(!S.cur)newChat();else draw()}else draw();
+load();applyTheme();accDraw();pull();gInitGoogle();loadModels();if(!S.chats.length||!chat()){S.cur=S.chats[0]?.id||null;if(!S.cur)newChat();else draw()}else draw();
 </script>
 </body>
 </html>
