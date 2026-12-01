@@ -30,6 +30,9 @@ aside{width:290px;flex:none;background:var(--panel);border-right:1px solid var(-
 main{flex:1;display:flex;flex-direction:column;min-width:0;position:relative}
 header{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line)}
 header h1{font-size:15px;font-weight:600;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mwrap{position:relative}.pill{display:flex;align-items:center;gap:6px;padding:7px 13px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);font-size:13px;transition:.15s}.pill:hover{border-color:var(--ac)}.pill small{display:inline;margin:0;font-size:12px}.pill[hidden]{display:none}.pill svg{transition:transform .2s}.pill.open svg{transform:rotate(180deg)}
+.menu{position:absolute;left:0;bottom:calc(100% + 8px);min-width:250px;background:var(--panel2);border:1px solid var(--line);border-radius:16px;padding:6px;box-shadow:0 12px 32px #0008;z-index:5;animation:in .18s}.menu[hidden]{display:none}
+.mi{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:9px 11px;border-radius:11px}.mi:hover{background:var(--line)}.mi b{display:block;font-weight:600;font-size:14px}.mi span{display:block;color:var(--mut);font-size:12px}.mi div{flex:1}.mi i{color:var(--ac);font-style:normal}
 .ib{padding:7px 10px;border-radius:9px}.ib:hover{background:var(--panel2)}
 #menu{display:none}
 #msgs{flex:1;overflow:auto;padding:20px 14px;scroll-behavior:smooth}
@@ -62,8 +65,8 @@ header h1{font-size:15px;font-weight:600;flex:1;overflow:hidden;text-overflow:el
 .chips{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:18px}
 .chips button{padding:8px 12px;border:1px solid var(--line);border-radius:999px;background:var(--panel);color:var(--tx);font-size:13px}.chips button:hover{border-color:var(--ac)}
 .comp{padding:10px 14px calc(12px + env(safe-area-inset-bottom,0))}
-.box{max-width:780px;margin:0 auto;display:flex;gap:8px;align-items:flex-end;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:8px;transition:border-color .15s}
-.box:focus-within{border-color:var(--ac)}
+.box{max-width:780px;margin:0 auto;display:flex;flex-direction:column;gap:2px;background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:10px 10px 8px;transition:border-color .15s}.tools{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.box:focus-within{border-color:var(--ac)}.box textarea:focus-visible{outline:0}
 textarea{flex:1;background:none;border:0;color:var(--tx);font:inherit;resize:none;max-height:200px;padding:7px 8px;outline:0}
 #go{width:38px;height:38px;border-radius:11px;background:linear-gradient(135deg,var(--ac),var(--ac2));color:#0d1017;font-weight:800;flex:none}
 #go.stop{background:var(--err)}#go:disabled{opacity:.4;cursor:default}
@@ -105,7 +108,7 @@ aside.open{transform:none}
   <header><button class="ib" id="menu" aria-label="Меню">☰</button><h1 id="title">Новый чат</h1><button class="ib" id="clrBtn" title="Очистить чат">Очистить</button></header>
   <div id="msgs"><div class="wrap" id="wrap"></div></div>
   <div class="comp">
-    <div class="box"><textarea id="inp" rows="1" placeholder="Напишите сообщение…" aria-label="Сообщение"></textarea><button id="go" aria-label="Отправить">↑</button></div>
+    <div class="box"><textarea id="inp" rows="1" placeholder="Напишите сообщение…" aria-label="Сообщение"></textarea><div class="tools"><div class="mwrap"><button class="pill" id="mbtn" aria-haspopup="true" hidden><span id="mname"></span><svg width="12" height="12" viewBox="0 0 12 12"><path d="M2 8l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button><div class="menu" id="mmenu" hidden></div></div><button id="go" aria-label="Отправить">↑</button></div></div>
     <div class="hint">Enter — отправить, Shift+Enter — новая строка</div>
   </div>
 </main>
@@ -117,7 +120,7 @@ aside.open{transform:none}
   <label for="sPersona">Характер и инструкции</label><textarea class="f" id="sPersona" rows="4"></textarea>
   <label for="sEnd">Адрес API</label><input class="f" id="sEnd" placeholder="/api/chat">
   <small>Адрес вашего backend (по умолчанию server.js) или любого OpenAI-совместимого API.</small>
-  <label for="sModel">Модель (необязательно для backend)</label><input class="f" id="sModel" placeholder="например, meta-llama/llama-3.3-70b-instruct:free">
+  <label for="sModel">Своя модель (только для прямого подключения)</label><input class="f" id="sModel" placeholder="например, meta-llama/llama-3.3-70b-instruct:free">
   <label for="sKey">Ключ или токен доступа (необязательно)</label><input class="f" id="sKey" type="password" autocomplete="off">
   <small>Нужен только при прямом подключении к провайдеру или если на backend задан ACCESS_TOKEN. Хранится только в этом браузере.</small>
   <label for="sTemp">Креативность: <span id="tv"></span></label><input id="sTemp" type="range" min="0" max="1.5" step="0.1" style="width:100%">
@@ -133,10 +136,10 @@ aside.open{transform:none}
 "use strict";
 const $=s=>document.querySelector(s), KEY="ai-assistant-v1";
 const DEF={name:"NovAI",persona:"Ты дружелюбный, точный и лаконичный помощник. Отвечай на языке пользователя, код оформляй в блоках Markdown.",
-  endpoint:location.protocol==="file:"?"http://localhost:3000/api/chat":"/api/chat",model:"",key:"",temp:0.7,ctx:20};
-let S={chats:[],cur:null,set:{...DEF}}, busy=false, ctrl=null;
+  endpoint:/^https?:$/.test(location.protocol)?"/api/chat":"https://novai-u6tb.onrender.com/api/chat",model:"",key:"",temp:0.7,ctx:20};
+let S={chats:[],cur:null,set:{...DEF},pick:null}, busy=false, ctrl=null;
 
-function load(){try{const d=JSON.parse(localStorage.getItem(KEY)||"null");if(d){S=d;S.set={...DEF,...d.set}}}catch(e){}}
+function load(){try{const d=JSON.parse(localStorage.getItem(KEY)||"null");if(d){S=d;S.set={...DEF,...d.set};if(!/^https?:/.test(S.set.endpoint)&&!/^https?:$/.test(location.protocol))S.set.endpoint=DEF.endpoint}}catch(e){}}
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){toast("Не удалось сохранить данные в браузере","err")}}
 function toast(t,k=""){const e=document.createElement("div");e.className="toast "+k;e.textContent=t;$("#toasts").append(e);setTimeout(()=>{e.style.opacity=0;e.style.transition="opacity .3s";setTimeout(()=>e.remove(),300)},4200)}
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
@@ -205,7 +208,7 @@ async function generate(c){
   c.messages.push({role:"assistant",content:""});c.t=Date.now();save();setBusy(true);draw();
   const cfg=S.set, hist=c.messages.slice(0,-1).slice(-cfg.ctx);
   const body={messages:[{role:"system",content:`Тебя зовут ${cfg.name}. ${cfg.persona}`},...hist],temperature:cfg.temp,stream:true};
-  if(cfg.model.trim())body.model=cfg.model.trim();
+  if(MODELS.length&&S.pick)body.model=S.pick;else if(cfg.model.trim())body.model=cfg.model.trim();
   const last=c.messages.at(-1), el=$("#wrap").lastElementChild.querySelector(".md");
   let raf=0;const paint=()=>{raf=0;el.innerHTML=md(last.content);el.classList.add("cursor");decorate(el,false);scrollDown()};
   ctrl=new AbortController();
@@ -228,6 +231,7 @@ async function generate(c){
   }catch(e){
     if(e.name==="AbortError"){toast("Генерация остановлена")}
     else if(e instanceof TypeError){toast("Нет связи с сервером. Проверьте адрес API в настройках и что backend запущен.","err")}
+    else if(MODELS.length&&/Ошибка (503|429|404)/.test(e.message))toast(nm(MODELS.find(m=>m.id===S.pick))+" сейчас недоступна (перегрузка или лимит). Подождите или выберите другую модель кнопкой внизу.","err");
     else toast(e.message,"err");
   }finally{
     if(raf)cancelAnimationFrame(raf);ctrl=null;
@@ -236,6 +240,26 @@ async function generate(c){
   }
 }
 
+let MODELS=[];
+const nm=m=>m?m.label.split(" · ")[0]:"",ds=m=>m?(m.label.split(" · ")[1]||""):"";
+function menuDraw(){
+  const M=$("#mmenu");M.innerHTML="";
+  MODELS.forEach(m=>{const b=document.createElement("button");b.className="mi";b.type="button";
+    b.innerHTML="<div><b></b><span></span></div><i></i>";b.querySelector("b").textContent=nm(m);b.querySelector("span").textContent=ds(m);
+    b.querySelector("i").textContent=m.id===S.pick?"✓":"";
+    b.onclick=()=>{S.pick=m.id;save();menuDraw();M.hidden=true;$("#mbtn").classList.remove("open");$("#mname").textContent=nm(m);toast("Модель: "+nm(m),"ok")};M.append(b)});
+}
+async function loadModels(){
+  MODELS=[];$("#mbtn").hidden=true;$("#mmenu").hidden=true;
+  try{
+    const u=S.set.endpoint.replace(/\/api\/chat\/?$/,"/api/models");if(u===S.set.endpoint)return;
+    const r=await fetch(u);if(!r.ok)return;const j=await r.json();if(!j.models?.length)return;
+    MODELS=j.models;if(!MODELS.some(m=>m.id===S.pick))S.pick=j.default;
+    $("#mname").textContent=nm(MODELS.find(m=>m.id===S.pick));$("#mbtn").hidden=false;menuDraw();
+  }catch(e){}
+}
+$("#mbtn").onclick=e=>{e.stopPropagation();const M=$("#mmenu");M.hidden=!M.hidden;$("#mbtn").classList.toggle("open",!M.hidden)};
+document.addEventListener("click",e=>{if(!e.target.closest(".mwrap")){$("#mmenu").hidden=true;$("#mbtn").classList.remove("open")}});
 function autoGrow(){const t=$("#inp");t.style.height="auto";t.style.height=Math.min(t.scrollHeight,200)+"px"}
 function openSide(){$("#side").classList.add("open");$("#shade").classList.add("open")}
 function closeSide(){$("#side").classList.remove("open");$("#shade").classList.remove("open")}
@@ -256,10 +280,10 @@ $("#sSave").onclick=()=>{
   if(!end)return toast("Укажите адрес API","err");
   if(!(ctx>=2&&ctx<=100))return toast("Память: число от 2 до 100","err");
   S.set={name:$("#sName").value.trim()||DEF.name,persona:$("#sPersona").value.trim()||DEF.persona,endpoint:end,model:$("#sModel").value,key:$("#sKey").value,temp:+$("#sTemp").value,ctx};
-  save();$("#dlg").close();draw();toast("Настройки сохранены","ok")};
+  save();$("#dlg").close();draw();loadModels();toast("Настройки сохранены","ok")};
 $("#wipe").onclick=()=>{if(busy)return toast("Сначала остановите генерацию");if(!confirm("Удалить ВСЕ чаты безвозвратно?"))return;S.chats=[];S.cur=null;$("#dlg").close();newChat();toast("Все чаты удалены")};
 
-load();if(!S.chats.length||!chat()){S.cur=S.chats[0]?.id||null;if(!S.cur)newChat();else draw()}else draw();
+load();loadModels();if(!S.chats.length||!chat()){S.cur=S.chats[0]?.id||null;if(!S.cur)newChat();else draw()}else draw();
 </script>
 </body>
 </html>

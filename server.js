@@ -32,6 +32,17 @@ const {
 
 if (GIGACHAT_INSECURE_TLS === "1") process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
 const GIGA = !!GIGACHAT_AUTH_KEY;
+// Публичные названия моделей. Пользователи видят только их, настоящие модели — только здесь.
+// Каждое имя = своя модель: если она недоступна, пользователь видит ошибку и выбирает другую.
+// (В models можно указать несколько — тогда сервер пробует их по очереди.)
+// Свой набор можно задать переменной MODELS_JSON (тот же формат).
+let ALIASES = {
+  "novai-flash": { label: "NovAI Flash · быстрая", models: ["gemini-4-hydrogen"] },
+  "novai-pro": { label: "NovAI Pro · умная", models: ["gemini-4-neon"] },
+  "novai-max": { label: "NovAI Max · самая мощная", models: ["gemini-4-carbon"] },
+  "novai-lite": { label: "NovAI Lite · лёгкая", models: ["gemini-3.5-flash-lite"] },
+};
+try { if (process.env.MODELS_JSON) ALIASES = JSON.parse(process.env.MODELS_JSON); } catch { console.warn("MODELS_JSON: неверный JSON, используется набор по умолчанию"); }
 let tok = { v: "", exp: 0 };
 async function gigaToken() {
   if (tok.v && Date.now() < tok.exp - 60000) return tok.v;
@@ -71,6 +82,11 @@ http.createServer(async (req, res) => {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     return fs.createReadStream(path.join(__dirname, "index.html")).pipe(res);
   }
+  if (req.method === "GET" && req.url === "/api/models") {
+    const list = GIGA ? [] : Object.entries(ALIASES).map(([id, v]) => ({ id, label: v.label }));
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+    return res.end(JSON.stringify({ models: list, default: list[0]?.id || null }));
+  }
   if (req.method !== "POST" || req.url !== "/api/chat") return send(res, 404, "Не найдено");
 
   if (ACCESS_TOKEN && req.headers.authorization !== `Bearer ${ACCESS_TOKEN}`)
@@ -91,9 +107,11 @@ http.createServer(async (req, res) => {
   };
   // DEFAULT_MODEL может содержать список через запятую: сервер пробует модели по очереди,
   // если предыдущая перегружена (503), недоступна (404) или упёрлась в лимит (429).
-  const models = GIGA
-    ? [process.env.DEFAULT_MODEL || "GigaChat"]
-    : (b.model ? [b.model] : DEFAULT_MODEL.split(",").map((x) => x.trim()).filter(Boolean));
+  let models;
+  if (GIGA) models = [process.env.DEFAULT_MODEL || "GigaChat"];
+  else if (b.model && ALIASES[b.model]) models = ALIASES[b.model].models;
+  else if (b.model) return send(res, 400, "Неизвестная модель. Выберите модель из списка.");
+  else models = DEFAULT_MODEL.split(",").map((x) => x.trim()).filter(Boolean);
 
   const ac = new AbortController();
   res.on("close", () => ac.abort()); // кнопка «стоп» в браузере останавливает и запрос к провайдеру
@@ -114,7 +132,7 @@ http.createServer(async (req, res) => {
     }
     if (!up.ok) {
       let m = errText; try { const j = JSON.parse(errText); m = (Array.isArray(j) ? j[0] : j).error?.message || j.message || errText; } catch {}
-      return send(res, up.status, `Провайдер ИИ: ${String(m).slice(0, 300)}`);
+      return send(res, up.status, `Провайдер ИИ: ${String(m).replace(/models\/[\w.\-]+|gemini[\w.\-]*/gi, "модель").slice(0, 300)}`);
     }
     res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
     Readable.fromWeb(up.body).on("error", () => res.end()).pipe(res);
