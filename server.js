@@ -391,14 +391,22 @@ async function handle(req, res) {
     const key = GIGA ? await gigaToken() : API_KEY;
     let up, errText = "";
     for (let i = 0; i < models.length; i++) {
-      up = await fetch(GIGA ? GIGACHAT_URL : API_URL, {
+      const call = (payload) => fetch(GIGA ? GIGACHAT_URL : API_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-        body: JSON.stringify({ ...base, model: models[i] }),
+        body: JSON.stringify(payload),
         signal: ac.signal,
       });
+      up = await call({ ...base, model: models[i] });
       if (up.ok) { console.log("модель:", models[i]); break; }
       errText = await up.text();
+      // Некоторые модели принимают только temperature по умолчанию — повторяем без него.
+      if (up.status === 400 && /temperature/i.test(errText)) {
+        const { temperature, ...noTemp } = base;
+        up = await call({ ...noTemp, model: models[i] });
+        if (up.ok) { console.log("модель (без temperature):", models[i]); break; }
+        errText = await up.text();
+      }
       console.warn(`${models[i]} → ${up.status}`);
       if (![404, 429, 500, 503].includes(up.status) || i === models.length - 1) break;
     }
