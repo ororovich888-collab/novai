@@ -17,9 +17,11 @@ try {
 
 const {
   PORT = 3000,
-  API_URL = "https://openrouter.ai/api/v1/chat/completions",
-  API_KEY = "",
-  DEFAULT_MODEL = "meta-llama/llama-3.3-70b-instruct:free",
+  API_URL = process.env.OPENAI_API_KEY
+    ? "https://api.openai.com/v1/chat/completions"
+    : "https://openrouter.ai/api/v1/chat/completions",
+  API_KEY = process.env.OPENAI_API_KEY || process.env.API_KEY || "",
+  DEFAULT_MODEL = "gpt-6.2-sol",
   ACCESS_TOKEN = "",          // если задан — клиент с этим токеном работает без лимитов (это вы, владелец)
   ALLOWED_ORIGIN = "*",       // для публичного размещения укажите свой домен
   TAVILY_KEY = "",            // необязательно: ключ tavily.com для поиска (иначе DuckDuckGo)
@@ -56,10 +58,10 @@ const GIGA = !!GIGACHAT_AUTH_KEY;
 // (В models можно указать несколько — тогда сервер пробует их по очереди.)
 // Свой набор можно задать переменной MODELS_JSON (тот же формат).
 let ALIASES = {
-  "novai-flash": { label: "NovAI Flash · быстрая", models: ["gemini-4-hydrogen"] },
-  "novai-pro": { label: "NovAI Pro · умная", models: ["gemini-4-neon"] },
-  "novai-max": { label: "NovAI Max · самая мощная", models: ["gemini-4-carbon"] },
-  "novai-lite": { label: "NovAI Lite · лёгкая", models: ["gemini-3.5-flash-lite"] },
+  "novai-flash": { label: "NovAI Flash · быстрая", models: ["gpt-6-luna"] },
+  "novai-pro": { label: "NovAI Pro · умная", models: ["gpt-6.2-sol"] },
+  "novai-max": { label: "NovAI Max · самая мощная", models: ["gpt-6.2-astra"] },
+  "novai-lite": { label: "NovAI Lite · лёгкая", models: ["gpt-6-luna"] },
 };
 try { if (process.env.MODELS_JSON) ALIASES = JSON.parse(process.env.MODELS_JSON); } catch { console.warn("MODELS_JSON: неверный JSON, используется набор по умолчанию"); }
 let tok = { v: "", exp: 0 };
@@ -77,7 +79,7 @@ async function gigaToken() {
   return tok.v;
 }
 
-if (!API_KEY && !GIGA) console.warn("⚠ API_KEY не задан — запросы к ИИ будут отклонены.");
+if (!API_KEY && !GIGA) console.warn("⚠ OPENAI_API_KEY (или API_KEY) не задан — запросы к ИИ будут отклонены.");
 
 // ---------- Картинки («NovAI Art») ----------
 const IMG_STYLE = IMAGE_STYLE || (/openrouter/i.test(IMAGE_API_URL || API_URL) ? "openrouter" : "openai");
@@ -349,7 +351,7 @@ async function handle(req, res) {
 
   if (!allowed(req))
     return send(res, 401, "Неверный токен доступа. Укажите его в настройках чата.");
-  if (!API_KEY && !GIGA) return send(res, 500, "На сервере не задан API_KEY.");
+  if (!API_KEY && !GIGA) return send(res, 500, "На сервере не задан OPENAI_API_KEY.");
   if (limited(ipOf(req))) return send(res, 429, "Слишком много запросов, подождите минуту.");
 
   req.setEncoding("utf8"); let raw = "";
