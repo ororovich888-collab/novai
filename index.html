@@ -249,8 +249,8 @@ const DEF={name:"NovAI",persona:"Ты дружелюбный, точный и л
   endpoint:/^https?:$/.test(location.protocol)?"/api/chat":"https://novai-u6tb.onrender.com/api/chat",model:"",key:"",temp:0.7,ctx:20,theme:"dark",accent:"",line:""};
 let S={chats:[],cur:null,set:{...DEF},pick:null,memory:[],memOn:true}, busy=false, ctrl=null;
 
-function load(){try{const d=JSON.parse(localStorage.getItem(KEY)||"null");if(d){S=d;S.memory=S.memory||[];if(S.memOn===undefined)S.memOn=true;(S.chats||[]).forEach(c=>c.messages=c.messages.filter(m=>m.role!=="assistant"||m.content));S.set={...DEF,...d.set};if(!/^https?:/.test(S.set.endpoint)&&!/^https?:$/.test(location.protocol))S.set.endpoint=DEF.endpoint}}catch(e){}}
-function save(){try{localStorage.setItem(KEY,JSON.stringify(S));push()}catch(e){toast("Не удалось сохранить данные в браузере","err")}}
+function load(){try{const d=JSON.parse(localStorage.getItem(KEY)||"null");if(d){S=d;S.memory=S.memory||[];if(S.memOn===undefined)S.memOn=true;(S.chats||[]).forEach(c=>c.messages=c.messages.filter(m=>m.role!=="assistant"||m.content));S.owner=S.owner||S.acc?.user||null;S.set={...DEF,...d.set};if(!/^https?:/.test(S.set.endpoint)&&!/^https?:$/.test(location.protocol))S.set.endpoint=DEF.endpoint}}catch(e){}}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S,(k,v)=>k==="img"?undefined:v));push()}catch(e){toast("Не удалось сохранить данные в браузере","err")}}
 function toast(t,k=""){const e=document.createElement("div");e.className="toast "+k;e.textContent=t;$("#toasts").append(e);setTimeout(()=>{e.style.opacity=0;e.style.transition="opacity .3s";setTimeout(()=>e.remove(),300)},4200)}
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 const chat=()=>S.chats.find(c=>c.id===S.cur);
@@ -307,6 +307,8 @@ function msgEl(m,last){
   if(ai&&m.vers?.length>1){const mk=(t,k)=>{const b=document.createElement("button");b.textContent=t;b.onclick=()=>{m.vi=(m.vi+k+m.vers.length)%m.vers.length;m.content=m.vers[m.vi];save();draw()};return b};const n=document.createElement("span");n.textContent=(m.vi+1)+"/"+m.vers.length;n.style.cssText="font-size:12px;color:var(--mut);align-self:center";a.append(mk("‹",-1),n,mk("›",1))}
   if(ai&&last&&m.content&&!busy){const r=document.createElement("button");r.textContent="Повторить";r.onclick=regen;a.append(r)}
   if(!ai&&m.att?.length){const w=document.createElement("div");w.className="att";m.att.forEach(x=>{if(x.kind==="img"){const i=document.createElement("img");i.src=x.data;i.alt=x.name;w.append(i)}else{const s=document.createElement("span");s.className="chip";s.innerHTML=ic("file");s.append(x.name);w.append(s)}});d.querySelector(".body").insertBefore(w,el)}
+  if(ai&&m.img){const w=document.createElement("div");w.className="att";const i=document.createElement("img");i.src=m.img;i.alt="Картинка";i.style.cssText="max-width:min(100%,512px);max-height:none;cursor:zoom-in";i.onclick=()=>window.open(m.img,"_blank");w.append(i);el.after(w);
+    const b=document.createElement("button");b.textContent="Скачать картинку";b.onclick=()=>{const x=document.createElement("a");x.href=m.img;x.download="novai-art-"+Date.now()+".png";document.body.append(x);x.click();x.remove()};a.prepend(b)}
   if(ai&&m.src?.length){const w=document.createElement("div");w.className="srcs";w.insertAdjacentHTML("beforeend",ic("globe"));m.src.filter(s=>/^https?:\/\//.test(s.url)).forEach((s,i)=>{const a=document.createElement("a");a.href=s.url;a.target="_blank";a.rel="noopener noreferrer";a.textContent=(i+1)+". "+(s.title||s.url).slice(0,40);w.append(a)});el.after(w)}
   if(!ai&&!busy){const e=document.createElement("button");e.textContent="Изменить";e.onclick=()=>editMsg(m);a.append(e)}
   if(!ai&&last&&!busy){const r=document.createElement("button");r.textContent="Повторить";r.onclick=()=>generate(chat());a.append(r)}
@@ -330,7 +332,8 @@ function regen(){const c=chat();if(!c||busy)return;let keep=null;const o=c.messa
 async function generate(c,keep){
   c.messages.push({role:"assistant",content:""});c.t=Date.now();save();setBusy(true);draw();
   const cfg=S.set, hist=c.messages.slice(0,-1).slice(-cfg.ctx);
-  const found=WEB?await webSearch(hist.at(-1)?.content||""):null;
+  const ART=MODELS.find(m=>m.id===S.pick&&m.art);
+  const found=(WEB&&!ART)?await webSearch(hist.at(-1)?.content||""):null;
   const body={messages:[{role:"system",content:sys(found)},...hist.map((m,i)=>wire(m,i===hist.map(x=>x.role).lastIndexOf("user")))],temperature:cfg.temp,stream:true};
   if(MODELS.length&&S.pick)body.model=S.pick;else if(cfg.model.trim())body.model=cfg.model.trim();
   const last=c.messages.at(-1), el=$("#wrap").lastElementChild.querySelector(".md");
@@ -338,6 +341,14 @@ async function generate(c,keep){
   ctrl=new AbortController();
   try{
     const h={"Content-Type":"application/json"};if(authTok())h.Authorization="Bearer "+authTok();
+    if(ART){
+      el.innerHTML="<span class='dots'><i></i><i></i><i></i></span> рисую…";
+      const ur=cfg.endpoint.replace(/\/api\/chat\/?$/,"/api/image");
+      const rr=await fetch(ur,{method:"POST",headers:h,body:JSON.stringify({prompt:hist.at(-1)?.content||""}),signal:ctrl.signal});
+      if(!rr.ok){let t=await rr.text(),m=t;try{const j=JSON.parse(t);m=j.error?.message||j.error||j.message||t}catch(e){}throw new Error(String(m).slice(0,300))}
+      const jj=await rr.json();if(!jj.image)throw new Error("Сервер не вернул картинку.");
+      last.img=jj.image;last.content="Готово! Вот ваша картинка.";return;
+    }
     const r=await fetch(cfg.endpoint,{method:"POST",headers:h,body:JSON.stringify(body),signal:ctrl.signal});
     if(!r.ok){let t=await r.text(),m=t;try{const j=JSON.parse(t);m=j.error?.message||j.error||j.message||t}catch(e){}
       throw new Error(`Ошибка ${r.status}: ${String(m).slice(0,300)}`)}
@@ -379,7 +390,7 @@ async function loadModels(){
   try{
     const u=S.set.endpoint.replace(/\/api\/chat\/?$/,"/api/models");if(u===S.set.endpoint)return;
     const r=await fetch(u);if(!r.ok)return;const j=await r.json();if(!j.models?.length)return;
-    MODELS=j.models;if(!MODELS.some(m=>m.id===S.pick))S.pick=j.default;
+    MODELS=j.models.slice();if(j.image)MODELS.push({id:j.image.id,label:j.image.label,art:true});if(!MODELS.some(m=>m.id===S.pick))S.pick=j.default;
     $("#mname").textContent=nm(MODELS.find(m=>m.id===S.pick));$("#mbtn").hidden=false;menuDraw();
   }catch(e){}
 }
@@ -420,11 +431,19 @@ $("#cRst").onclick=()=>{S.set.accent="";S.set.line="";applyTheme();colorFill()};
 // ---- аккаунт и синхронизация ----
 const api=p=>S.set.endpoint.replace(/\/api\/chat\/?$/,p),authTok=()=>S.set.key.trim()||S.acc?.token||"";
 let syncTm=0;
-function push(){if(!S.acc)return;clearTimeout(syncTm);syncTm=setTimeout(()=>fetch(api("/api/sync"),{method:"PUT",headers:{"Content-Type":"application/json",Authorization:"Bearer "+S.acc.token},body:JSON.stringify({chats:S.chats,memory:S.memory,del:S.del||[]})}).catch(()=>{}),2500)}
+let synced=false;
+function wipeLocal(){clearTimeout(syncTm);S.chats=[];S.cur=null;S.memory=[];S.del=[]}
+function ensureChat(){if(!S.chats.length||!chat()){S.cur=S.chats[0]?.id||null;if(!S.cur)newChat();else draw()}else draw()}
+async function pushNow(){if(!S.acc)return true;clearTimeout(syncTm);try{const r=await fetch(api("/api/sync"),{method:"PUT",headers:{"Content-Type":"application/json",Authorization:"Bearer "+S.acc.token},body:JSON.stringify({chats:S.chats,memory:S.memory,del:S.del||[]})});return r.ok}catch(e){return false}}
+// Вход: если аккаунт другой — локальные чаты стираются (чистый лист), старые остаются на сервере
+async function setAcc(j){const prev=S.owner||S.acc?.user;synced=false;
+  if(prev&&prev!==j.user){if(S.acc&&S.acc.user===prev)await pushNow();wipeLocal()}
+  S.acc={user:j.user,token:j.token};S.owner=j.user;save();accDraw();toast("Вход выполнен","ok");await pull();ensureChat()}
+function push(){if(!S.acc||!synced)return;clearTimeout(syncTm);syncTm=setTimeout(()=>fetch(api("/api/sync"),{method:"PUT",headers:{"Content-Type":"application/json",Authorization:"Bearer "+S.acc.token},body:JSON.stringify({chats:S.chats,memory:S.memory,del:S.del||[]})}).catch(()=>{}),2500)}
 async function pull(){if(!S.acc)return;try{
   const r=await fetch(api("/api/sync"),{headers:{Authorization:"Bearer "+S.acc.token}});
   if(r.status===401){S.acc=null;save();accDraw();return toast("Сессия истекла, войдите снова","err")}
-  const j=await r.json();if(!j.chats)return push();
+  const j=await r.json();synced=true;if(!j.chats)return push();
   const del=new Set([...(S.del||[]),...(j.del||[])]);S.del=[...del].slice(-500);
   const m=new Map(S.chats.map(c=>[c.id,c]));j.chats.forEach(c=>{const o=m.get(c.id);if(!o||(c.t||0)>(o.t||0))m.set(c.id,c)});
   S.chats=[...m.values()].filter(c=>!del.has(c.id)).sort((a,b)=>(b.t||0)-(a.t||0));
@@ -444,13 +463,13 @@ async function gSubmit(){const u=$("#gU").value.trim(),p=$("#gP").value;
   $("#gGo").disabled=true;$("#gErr").textContent="";
   try{const r=await fetch(api("/api/auth"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({user:u,pass:p,mode:gMode==="register"?"register":"login"})});
     const j=await r.json();if(!r.ok)throw new Error(j.error?.message||r.status);
-    S.acc={user:j.user,token:j.token};$("#gP").value="";save();accDraw();toast("Вход выполнен","ok");pull()}
+    $("#gP").value="";await setAcc(j)}
   catch(e){$("#gErr").textContent=e.message}
   $("#gGo").disabled=false}
 
 async function gCred(resp){try{const r=await fetch(api("/api/google"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({credential:resp.credential})});
   const j=await r.json();if(!r.ok)throw new Error(j.error?.message||r.status);
-  S.acc={user:j.user,token:j.token};save();accDraw();toast("Вход выполнен","ok");pull()}catch(e){toast(e.message,"err")}}
+  await setAcc(j)}catch(e){toast(e.message,"err")}}
 async function gInitGoogle(){try{const r=await fetch(api("/api/config"));const j=await r.json();if(!j.googleClientId)return;
   await new Promise((ok,no)=>{const s=document.createElement("script");s.src="https://accounts.google.com/gsi/client";s.onload=ok;s.onerror=no;document.head.append(s)});
   google.accounts.id.initialize({client_id:j.googleClientId,callback:gCred});
@@ -460,9 +479,11 @@ $("#gToReg").onclick=()=>{gShow("register");$("#gU").value="";$("#gU").focus()};
 $("#gLast").onclick=()=>{let l="";try{l=localStorage.getItem("novai_last")||""}catch(e){}gShow("login");$("#gU").value=l;$("#gP").focus()};
 $("#gBack").onclick=()=>gShow("home");$("#gGo").onclick=gSubmit;
 $("#gP").addEventListener("keydown",e=>{if(e.key==="Enter")gSubmit()});$("#gU").addEventListener("keydown",e=>{if(e.key==="Enter")$("#gP").focus()});
-$("#accBtn").onclick=()=>{if(S.acc){S.acc=null;save();accDraw();toast("Вы вышли")}else $("#adlg").showModal()};
+$("#accBtn").onclick=async()=>{if(!S.acc)return $("#adlg").showModal();if(busy)return toast("Сначала остановите генерацию");
+  if(synced&&!(await pushNow())&&!confirm("Не удалось сохранить чаты на сервере. Выйти всё равно? Эти чаты будут потеряны на этом устройстве."))return;
+  wipeLocal();S.acc=null;S.owner=null;synced=false;save();accDraw();ensureChat();toast("Вы вышли")};
 async function auth(mode){try{const r=await fetch(api("/api/auth"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({user:$("#aU").value,pass:$("#aP").value,mode})});
-  const j=await r.json();if(!r.ok)throw new Error(j.error?.message||r.status);S.acc={user:j.user,token:j.token};$("#aP").value="";$("#adlg").close();save();accDraw();toast("Вход выполнен","ok");pull()}catch(e){toast(e.message,"err")}}
+  const j=await r.json();if(!r.ok)throw new Error(j.error?.message||r.status);$("#aP").value="";$("#adlg").close();await setAcc(j)}catch(e){toast(e.message,"err")}}
 $("#aIn").onclick=()=>auth("login");$("#aReg").onclick=()=>auth("register");$("#aX").onclick=()=>$("#adlg").close();
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&!busy)pull()});
 // ---- голос ----
