@@ -44,6 +44,10 @@ const {
   IMAGE_MODALITIES = "image,text", // только для openrouter; для чисто графических моделей (Flux и т.п.) — "image"
   IMAGE_SIZE = "1024x1024",   // только для openai-стиля
   // --- GigaChat (Сбер). Включается, если задан GIGACHAT_AUTH_KEY ---
+  // --- Запасной провайдер Groq: включается, если задан GROQ_API_KEY. Берётся, когда основной даёт 429/5xx/ошибку ключа ---
+  GROQ_API_KEY = "",
+  GROQ_MODELS = "llama-3.3-70b-versatile,openai/gpt-oss-120b,llama-3.1-8b-instant",
+  GROQ_URL = "https://api.groq.com/openai/v1/chat/completions",
   GIGACHAT_AUTH_KEY = "",     // «Ключ авторизации» из личного кабинета Studio
   GIGACHAT_SCOPE = "GIGACHAT_API_PERS",
   GIGACHAT_URL = "https://api.giga.chat/v1/chat/completions",
@@ -416,6 +420,21 @@ async function handle(req, res) {
       }
       console.warn(`${models[i]} → ${up.status}`);
       if (![404, 429, 500, 503].includes(up.status) || i === models.length - 1) break;
+    }
+    // Основной провайдер не справился — пробуем Groq.
+    if (!up.ok && GROQ_API_KEY && !GIGA && [401, 402, 403, 404, 429, 500, 502, 503].includes(up.status)) {
+      for (const gm of GROQ_MODELS.split(",").map((x) => x.trim()).filter(Boolean)) {
+        const gr = await fetch(GROQ_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${GROQ_API_KEY}` },
+          body: JSON.stringify({ ...base, model: gm }),
+          signal: ac.signal,
+        });
+        if (gr.ok) { console.log("запасной провайдер, модель:", gm); up = gr; break; }
+        const gt = await gr.text();
+        console.warn(`groq ${gm} → ${gr.status}`);
+        if (![400, 404, 429, 500, 503].includes(gr.status)) { errText = gt; up = gr; break; }
+      }
     }
     if (!up.ok) {
       refund(subj, "chat");
