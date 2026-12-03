@@ -58,10 +58,10 @@ const GIGA = !!GIGACHAT_AUTH_KEY;
 // (В models можно указать несколько — тогда сервер пробует их по очереди.)
 // Свой набор можно задать переменной MODELS_JSON (тот же формат).
 let ALIASES = {
-  "novai-flash": { label: "NovAI Flash · быстрая", models: ["gpt-6-luna"] },
-  "novai-pro": { label: "NovAI Pro · умная", models: ["gpt-6.2-sol"] },
-  "novai-max": { label: "NovAI Max · самая мощная", models: ["gpt-6.2-astra"] },
-  "novai-lite": { label: "NovAI Lite · лёгкая", models: ["gpt-6-luna"] },
+  "novai-flash": { label: "NovAI Flash · быстрая", models: ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra"] },
+  "novai-pro": { label: "NovAI Pro · умная", models: ["gpt-6.2-sol", "gpt-6-luna", "gpt-6.2-astra"] },
+  "novai-max": { label: "NovAI Max · самая мощная", models: ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"] },
+  "novai-lite": { label: "NovAI Lite · лёгкая", models: ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra"] },
 };
 try { if (process.env.MODELS_JSON) ALIASES = JSON.parse(process.env.MODELS_JSON); } catch { console.warn("MODELS_JSON: неверный JSON, используется набор по умолчанию"); }
 let tok = { v: "", exp: 0 };
@@ -405,6 +405,13 @@ async function handle(req, res) {
         const { temperature, ...noTemp } = base;
         up = await call({ ...noTemp, model: models[i] });
         if (up.ok) { console.log("модель (без temperature):", models[i]); break; }
+        errText = await up.text();
+      }
+      // Лимит «запросов в минуту»: один раз ждём пару секунд и пробуем ту же модель ещё раз.
+      if (up.status === 429) {
+        await new Promise((r) => setTimeout(r, 2500));
+        up = await call({ ...base, model: models[i] });
+        if (up.ok) { console.log("модель (после паузы):", models[i]); break; }
         errText = await up.text();
       }
       console.warn(`${models[i]} → ${up.status}`);
